@@ -1,0 +1,33 @@
+name: SSQ corrected tickets 2026147
+on:
+  push:
+    paths:
+      - '.github/workflows/ssq-ticket-first-147.yml'
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ssq-ticket-first-147-2026147
+  cancel-in-progress: false
+jobs:
+  send:
+    if: github.run_attempt == 1 && github.run_number == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send frozen report
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.parse
+          url=os.environ['WECOM_WEBHOOK']; p=urllib.parse.urlparse(url)
+          if p.scheme!='https' or p.netloc!='qyapi.weixin.qq.com' or p.path!='/cgi-bin/webhook/send': raise SystemExit('Invalid webhook')
+          msg="双色球第2026147期｜新版更正\n以本条为准，数据截至第2026146期。\n\n先选5注（共10元）\n1. 02 10 15 21 30 32 + 08\n2. 04 10 13 22 26 30 + 12\n3. 02 04 13 22 24 30 + 04\n4. 06 08 16 19 26 29 + 07\n5. 02 10 13 22 24 30 + 02\n\n再从5注提取重点号码\n红球 02 04 10 13 22 24 26 30\n蓝球 02 04 08 12\n\n8红4蓝完整复式共112注，224元，超200元预算24元。复式包含第2、3、5注，不含第1、4注。\n开奖随机，统计不能提高单注中奖概率。请量力而行。"
+          data=json.dumps({'msgtype':'text','text':{'content':msg}},ensure_ascii=False).encode()
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'}),timeout=20) as r: result=json.load(r)
+          except Exception: raise SystemExit('Delivery unknown; do not retry blindly') from None
+          code=result.get('errcode'); print('WeCom errcode:',code if isinstance(code,int) else 'unknown')
+          if code!=0: raise SystemExit(1)
+          PY
