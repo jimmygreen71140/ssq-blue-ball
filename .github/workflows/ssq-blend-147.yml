@@ -1,0 +1,38 @@
+name: SSQ blended update 2026147
+on:
+  push:
+    paths:
+      - '.github/workflows/ssq-blend-147.yml'
+    branches: [main]
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: ssq-blend-147-2026147
+  cancel-in-progress: false
+jobs:
+  send:
+    if: github.run_attempt == 1 && github.run_number == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send frozen report
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.parse
+          url=os.environ['WECOM_WEBHOOK']; p=urllib.parse.urlparse(url)
+          if p.scheme!='https' or p.netloc!='qyapi.weixin.qq.com' or p.path!='/cgi-bin/webhook/send': raise SystemExit('Invalid webhook')
+          req=urllib.request.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=ssq-blend-147',headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(req,timeout=15) as r: token=json.load(r)['value']
+          req=urllib.request.Request('https://zfwksbzcjlcvcrnuyzdz.supabase.co/functions/v1/ssq-blend-147',data=b'{}',headers={'Authorization':'Bearer '+token})
+          with urllib.request.urlopen(req,timeout=15) as r: msg=json.load(r)['text']
+          assert '2026147' in msg and len(msg.encode())<2048
+          data=json.dumps({'msgtype':'text','text':{'content':msg}},ensure_ascii=False).encode()
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'}),timeout=20) as r: result=json.load(r)
+          except Exception: raise SystemExit('Delivery unknown; do not retry blindly') from None
+          code=result.get('errcode'); print('WeCom errcode:',code if isinstance(code,int) else 'unknown')
+          if code!=0: raise SystemExit(1)
+          PY
