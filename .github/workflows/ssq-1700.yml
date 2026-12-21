@@ -34,6 +34,20 @@ jobs:
               return post('https://zfwksbzcjlcvcrnuyzdz.supabase.co/functions/v1/ssq-verified-dispatch',{'op':op,'code':code},token)
           def fmt(ns): return ' '.join('%02d'%n for n in sorted(ns))
           def report(x):
+              pair=x.get('dual')
+              if pair:
+                  lines=['双色球第%s期｜模拟跟踪 %d/30'%(x['issue'],pair['seq']),'数据截至第%s期'%x['cutoff']]
+                  for label,ts in [('V4',x['tickets']),('V5.1',pair['v51'])]:
+                      assert len(ts)==5 and len(set(z['blue'] for z in ts))==5
+                      lines+=['',label+' · 5注']
+                      for i,z in enumerate(ts):
+                          assert len(set(z['red']))==len(z['red'])==6 and 1<=min(z['red'])<=max(z['red'])<=33
+                          assert 1<=z['blue']<=16 and z['blue']==x['tickets'][i]['blue']
+                          lines.append('%d. %s + %02d'%(i+1,fmt(z['red']),z['blue']))
+                  lines+=['','每组模拟10元，分开计分。前两注相同，蓝球同序。','仅作模拟，不下单。开奖后在 ChatGPT 复盘。']
+                  msg='\n'.join(lines)
+                  assert len(msg.encode())<2048
+                  return msg
               rows=x['tickets']; r=set(x['reds']); b=set(x['blues'])
               assert len(rows)==5 and len(r)==8 and len(b)==4
               assert len(set(z['blue'] for z in rows))==5 and b<={z['blue'] for z in rows}<=set(range(1,17))
