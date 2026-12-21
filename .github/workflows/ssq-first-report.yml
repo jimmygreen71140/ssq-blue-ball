@@ -1,0 +1,33 @@
+name: SSQ first report 2026147
+on:
+  push:
+    paths:
+      - '.github/workflows/ssq-first-report.yml'
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ssq-first-report-2026147
+  cancel-in-progress: false
+jobs:
+  send:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send frozen report
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.parse
+          url=os.environ['WECOM_WEBHOOK']; p=urllib.parse.urlparse(url)
+          if p.scheme!='https' or p.netloc!='qyapi.weixin.qq.com' or p.path!='/cgi-bin/webhook/send': raise SystemExit('Invalid webhook')
+          msg='双色球 V4｜2026147期\n数据库截止：2026146期\n8红：02 04 09 10 13 14 22 30\n4蓝：02 08 10 12\n完整复式112注，224元。\n5注基础参考（已包含于复式）：\n02 10 13 14 22 30 +08\n04 09 10 13 22 30 +02\n02 04 09 10 14 30 +12\n02 04 09 13 14 22 +10\n02 09 10 13 22 30 +08\n本次沿用数据库冻结号码，未重新核验官方开奖。随机开奖，历史统计不能保证中奖。'
+          data=json.dumps({'msgtype':'text','text':{'content':msg}},ensure_ascii=False).encode()
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'}),timeout=20) as r: result=json.load(r)
+          except Exception: raise SystemExit('Delivery unknown; do not retry blindly') from None
+          code=result.get('errcode'); print('WeCom errcode:',code if isinstance(code,int) else 'unknown')
+          if code!=0: raise SystemExit(1)
+          PY
