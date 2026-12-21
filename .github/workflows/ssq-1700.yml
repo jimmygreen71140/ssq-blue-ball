@@ -1,0 +1,70 @@
+name: SSQ 17 Beijing
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/ssq-1700.yml']
+  schedule:
+    - cron: '45 8 * * 0,2,4'
+    - cron: '14 9 * * 0,2,4'
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: ssq-verified-1700
+  cancel-in-progress: false
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 23
+    steps:
+      - name: Verify and deliver only on schedule
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+        run: |
+          python3 - <<'PY'
+          import os,time,datetime as dt,json,urllib.request as u,urllib.parse as up
+          def post(url,payload,token=None):
+              headers={'Content-Type':'application/json'}
+              if token: headers['Authorization']='Bearer '+token
+              req=u.Request(url,json.dumps(payload,ensure_ascii=False).encode(),headers)
+              with u.urlopen(req,timeout=20) as res: return json.load(res)
+          def rpc(op,code=None):
+              req=u.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=ssq-wecom-1700',headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+              with u.urlopen(req,timeout=15) as r: token=json.load(r)['value']
+              return post('https://zfwksbzcjlcvcrnuyzdz.supabase.co/functions/v1/ssq-verified-dispatch',{'op':op,'code':code},token)
+          def fmt(ns): return ' '.join('%02d'%n for n in sorted(ns))
+          def report(x):
+              rows=x['tickets']; r=set(x['reds']); b=set(x['blues'])
+              assert len(rows)==5 and len(r)==8 and len(b)==4
+              assert len(set(z['blue'] for z in rows))==5 and b<={z['blue'] for z in rows}<=set(range(1,17))
+              assert r<=set().union(*(z['red'] for z in rows))<=set(range(1,34))
+              lines=['双色球第'+x['issue']+'期｜开奖日参考','数据截至第'+x['cutoff']+'期','','先选5注（合计10元）']
+              cover=[]
+              for i,z in enumerate(rows,1):
+                  assert len(set(z['red']))==len(z['red'])==6
+                  lines.append('%d. %s + %02d'%(i,fmt(z['red']),z['blue']))
+                  if set(z['red'])<=r and z['blue'] in b: cover.append(str(i))
+              lines+=['','从5注提取重点号码','红球 '+fmt(r),'蓝球 '+fmt(b),'','完整8+4复式112注，共224元，超200元预算24元。','复式包含第'+'、'.join(cover)+'注。' if cover else '复式未包含上述任何一整注。','开奖随机，统计不能提高单注中奖概率。请量力而行。']
+              msg='\n'.join(lines)
+              assert len(msg.encode())<2048
+              return msg
+          url=os.environ['WECOM_WEBHOOK']
+          p=up.urlparse(url)
+          assert p.scheme=='https' and p.netloc=='qyapi.weixin.qq.com' and p.path=='/cgi-bin/webhook/send' and up.parse_qs(p.query).get('key')
+          if os.environ['GITHUB_EVENT_NAME']!='schedule':
+              assert rpc('test')['status']=='test'
+              print('Connection test passed without sending')
+              raise SystemExit
+          now=dt.datetime.now(dt.timezone.utc)
+          delay=(now.replace(hour=9,minute=0,second=0,microsecond=0)-now).total_seconds()
+          if 0<delay<=1200: time.sleep(delay+1)
+          x=rpc('claim')
+          print(x['status'])
+          if x['status']!='send': raise SystemExit(0 if x['status']=='already_claimed' else 1)
+          msg=report(x)
+          try: code=post(url,{'msgtype':'text','text':{'content':msg}}).get('errcode')
+          except Exception: raise SystemExit('Delivery uncertain; check group before retry')
+          print('WeCom errcode',code)
+          assert rpc('report',code)['status']=='recorded'
+          if code!=0: raise SystemExit(1)
+          PY
