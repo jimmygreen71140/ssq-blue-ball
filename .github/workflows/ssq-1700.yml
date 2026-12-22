@@ -195,12 +195,13 @@ jobs:
                   plain=' '.join(re.sub('<[^>]+>',' ',d).split())
                   print('FEED',i,len(d),r.geturl()[:90],plain[:42],[(p,d.count(p)) for p in ['周二','2026-12-22','福运奖','二等奖','奥林匹亚','贝西克','维塞乌','布拉加','胜负','单关'] if p in d])
                   z=re.sub(r'\s+',' ',d)
-                  m=re.search('奥林匹亚|维塞乌|贝西克|布拉加',z)
-                  if not m:m=re.search('周一30|周一00|周二00|周二30',z)
-                  if m:print('SNIP',i,z[max(0,m.start()-1350):m.start()+2100])
-                  print('NAV',i,re.findall(r'href="([^"]*(?:/jc|/sf/|/spf/|/hh/|/lancai|/basketball|/kaijiang)[^"]*)"',d)[:13])
+                  if i<6:
+                      print('ODDS',i,[(re.findall(r'data-matchnum="(.*?)"',a),re.findall(r'<[^>]*data-sp="[^"]+"[^>]*>',a)[:5]) for a in re.findall('<tr [^>]*data-matchnum=.*?</tr>',z)[:2]])
+                  if i in (6,7):print('BAO',i,re.findall('<tr [^>]*mk=.*?</tr>',z)[1][:1100])
+                  if i==8:print('OKE',z[z.find('data-ordercn=')-100:z.find('data-ordercn=')+1720])
+                  if i>8:print('PRIZE',i,plain[plain.find('开奖日期'):plain.find('兑奖期限')][:390])
               except Exception as e:print('FEED',i,str(e)[:56])
-          with cf.ThreadPoolExecutor(8) as ex:list(ex.map(probe,enumerate(["https://trade.500.com/jczq/","https://trade.500.com/jclq/","https://www.okooo.com/jingcai/","https://www.cpbao.com/jclq/scheme%21editNew.action?passMode=PASS&playType=SF","https://live.500.com/lq.php","https://trade.500.com/jczq/spf/","https://trade.500.com/jclq/sf/","https://cp.zgzcw.com/dc/getKaijiangBasketBall.action","https://cp.zgzcw.com/dc/getKaijiangFootBall.action","https://kaijiang.500.com/jclq.shtml","https://kaijiang.500.com/jczq.shtml","https://www.cpbao.com/jczq/scheme%21editNew.action?passMode=PASS&playType=SPF","https://www.okooo.com/jingcailq/","https://www.okooo.com/jingcai/basketball/","https://trade.500.com/jczq/hh/","https://trade.500.com/jclq/hh/"])))
+          with cf.ThreadPoolExecutor(8) as ex:list(ex.map(probe,enumerate(["https://trade.500.com/jczq/","https://trade.500.com/jclq/","https://trade.500.com/jczq/?playid=312&g=2","https://trade.500.com/jclq/?playid=274","https://trade.500.com/jclq/?playid=275","https://trade.500.com/jczq/?playid=269&g=2","https://www.cpbao.com/jclq/scheme%21editNew.action?passMode=PASS&playType=SF","https://www.cpbao.com/jczq/scheme%21editNew.action?passMode=PASS&playType=SPF","https://www.okooo.com/jingcai/","https://www.gxcaipiao.com.cn/notice/detail/ssq/2026100.html","https://www.gxcaipiao.com.cn/notice/detail/ssq/2026147.html"])))
           PY
       - name: Reconcile Shanghai Welfare Lottery history and prepare frozen tickets
         id: sync
