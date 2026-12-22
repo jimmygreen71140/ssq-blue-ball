@@ -68,10 +68,7 @@ jobs:
           url=os.environ['WECOM_WEBHOOK']
           p=up.urlparse(url)
           assert p.scheme=='https' and p.netloc=='qyapi.weixin.qq.com' and p.path=='/cgi-bin/webhook/send' and up.parse_qs(p.query).get('key')
-          recovery=os.environ['GITHUB_EVENT_NAME']=='push' and dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H')=='2026122209'
-          if recovery:
-              time.sleep(55)
-          elif os.environ['GITHUB_EVENT_NAME']!='schedule':
+          if os.environ['GITHUB_EVENT_NAME']!='schedule':
               assert rpc('test')['status']=='test'
               print('Connection test passed without sending')
               raise SystemExit
@@ -84,7 +81,6 @@ jobs:
           x=rpc('claim')
           print(x['status'])
           if x['status']!='send': raise SystemExit(0 if x['status']=='already_claimed' else 1)
-          if recovery: assert x['issue']=='2026147' and x['cutoff']=='2026146' and x['dual']['seq']==1
           msg=report(x)
           try: code=post(url,{'msgtype':'text','text':{'content':msg}}).get('errcode')
           except Exception: raise SystemExit('Delivery uncertain; check group before retry')
