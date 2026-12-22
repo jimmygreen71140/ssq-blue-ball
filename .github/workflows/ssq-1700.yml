@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths: ['.github/workflows/ssq-1700.yml']
   schedule:
+    - cron: '0 7 * * 0,2,4'
+    - cron: '30 14 * * 0,2,4'
+    - cron: '35 23 * * 0,2,4'
     - cron: '45 8 * * 0,2,4'
     - cron: '14 9 * * 0,2,4'
     - cron: '30 9 * * 0,2,4'
@@ -19,21 +22,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 23
     steps:
-      - name: Inspect public draw fields
-        if: github.event_name == 'push'
+      - name: Reconcile Shanghai Welfare Lottery history and prepare frozen tickets
+        id: sync
+        continue-on-error: true
         run: |
           python3 - <<'PY'
-          import concurrent.futures as cf,urllib.request as u,re
-          def probe(url):
-              try:
-                  with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':url}),timeout=18) as r:d=r.read().decode('gb18030' if 'zjflcp' in url else 'utf8','replace')
-                  pos=d.find('2026146')
-                  print('PAGE',url,len(d),d[pos-100:pos+760] if pos>=0 else '',re.findall('.{0,35}(?:2026147|2026-12-22|2026年12月22|下期|下一期|福运奖).{0,72}',d)[:5],re.findall('href="([^"]*(?:ssq|2026146)[^"]*)"',d)[:6])
-              except Exception as e: print(url,str(e)[:60])
-          with cf.ThreadPoolExecutor(6) as ex:list(ex.map(probe,['https://www.swlc.net.cn/lottery/ssq.html?limit=50&view=previous','https://www.zjflcp.com/','https://www.swlc.net.cn/','https://www.swlc.net.cn/lottery/ssq.html?view=detail&issue=2026146','https://www.sporttery.cn/jc/jsq/zqspf/','https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1.qry?channel=c&poolCode=had,hhad,ttg,hafu,crs']))
+          import os,re,json,urllib.request as u
+          url='https://www.swlc.net.cn/lottery/ssq.html?limit=50&view=previous'
+          with u.urlopen(u.Request(url,headers={'Referer':url,'User-Agent':'Mozilla/5.0'}),timeout=18) as res:
+              assert res.geturl().startswith('https://www.swlc.net.cn/')
+              data=res.read().decode()
+          rows=[]
+          for tr in re.findall('<tr[^>]*>(.*?)</tr>',data,re.S):
+              td=re.findall('<td[^>]*>(.*?)</td>',tr,re.S)
+              if not td or not re.fullmatch('[0-9]{7}',td[0]):continue
+              assert '--red' in td[2] and '--blue' in td[3]
+              balls=lambda s:[int(v) for v in re.findall('<i>([0-9]{1,2})</i>',s)]
+              red=balls(td[2])
+              blue,=balls(td[3])
+              assert len(red)==6 and sorted(set(red))==red and 1<=min(red)<=max(red)<=33 and 1<=blue<=16
+              rows.append(dict(issue=td[0],day=td[1][:10],red=red,blue=blue))
+          assert len(rows)>=2 and len(set(x['issue'] for x in rows))==len(rows)
+          q=u.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=ssq-wecom-1700',headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with u.urlopen(q,timeout=12) as r:token=json.load(r)['value']
+          q=u.Request('https://zfwksbzcjlcvcrnuyzdz.supabase.co/functions/v1/draw-fixture-sync',json.dumps({'rows':rows}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+token})
+          with u.urlopen(q,timeout=40) as r:result=json.load(r)
+          print('Verified source:',result)
+          assert result['status'] in ('ready','synced','tested')
           PY
       - name: Verify and deliver only on schedule
         env:
+          RUN_SCHEDULE: ${{ github.event.schedule }}
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
         run: |
           python3 - <<'PY'
@@ -95,6 +114,7 @@ jobs:
               assert rpc('test')['status']=='test'
               print('Connection test passed without sending')
               raise SystemExit
+          if os.environ['RUN_SCHEDULE'] not in ('45 8 * * 0,2,4','14 9 * * 0,2,4','30 9 * * 0,2,4','45 9 * * 0,2,4'): raise SystemExit
           now=dt.datetime.now(dt.timezone.utc)
           delay=(now.replace(hour=9,minute=0,second=0,microsecond=0)-now).total_seconds()
           if 0<delay<=1200: time.sleep(delay+1)
@@ -111,6 +131,9 @@ jobs:
           assert rpc('report',code)['status']=='recorded'
           if code!=0: raise SystemExit(1)
           PY
+      - name: Flag history errors
+        if: steps.sync.outcome == 'failure'
+        run: exit 1
       - name: Flag delivery error
         if: failure()
         run: echo "::error::SSQ delivery failed or unconfirmed. Check wecom_day before any retry."
