@@ -104,10 +104,140 @@ jobs:
               sp=min(values)
               score=(1/sp)/sum(1/x for x in values)
               if score<0.60:return
-              return dict(sport=sport,id=str(int(m['matchId'])),no=m['matchNumStr'],date=m['matchDate'],time=kickoff.strftime('%m-%d %H:%M'),stop=end.strftime('%m-%d %H:%M'),home=m['homeTeamAbbName'],away=m['awayTeamAbbName'],side=['主胜','客胜','平'][values.index(sp)],sp=sp,score=score,single=single=='1',combo=combo=='1')
+              return dict(source=m.get('source','竞彩网'),sport=sport,id=str(int(m['matchId'])),no=m['matchNumStr'],date=m['matchDate'],time=kickoff.strftime('%m-%d %H:%M'),stop=end.strftime('%m-%d %H:%M'),home=m['homeTeamAbbName'],away=m['awayTeamAbbName'],side=['主胜','客胜','平'][values.index(sp)],sp=sp,score=score,single=single=='1',combo=combo=='1')
+          import html
+          sites={'足球500':'https://trade.500.com/jczq/','篮球500':'https://trade.500.com/jclq/?playid=274','足球宝':'https://www.cpbao.com/jczq/scheme%21editNew.action?passMode=PASS&playType=SPF','篮球宝':'https://www.cpbao.com/jclq/scheme%21editNew.action?passMode=PASS&playType=SF','足球澳':'https://www.okooo.com/jingcai/','足球果':'https://cp.zgzcw.com/dc/getKaijiangFootBall.action','篮球果':'https://cp.zgzcw.com/dc/getKaijiangBasketBall.action'}
+          def page(k):
+              url=sites[k]
+              try:
+                  with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':url}),timeout=10) as r:
+                      if not r.geturl().startswith('https://'+up.urlparse(url).netloc+'/'):return ''
+                      b=r.read(2000000)
+                  try:d=b.decode()
+                  except UnicodeError:d=b.decode('gb18030','replace')
+                  return re.sub(r'\s+',' ',d)
+              except Exception:return ''
+          def attrs(t):return dict(re.findall(r'([a-zA-Z0-9_-]+)="([^"]*)"',t))
+          def field(p,t):return re.search(p,t).group(1)
+          def clean(t):return html.unescape(re.sub('<[^>]+>','',t)).strip()
+          def names(t):return tuple(clean(field(r'<a [^>]*class="'+k+r'"[^>]*>(.*?)</a>',t)) for k in ['home','guest'])
+          def parse500(t,s):
+              out=[]
+              for row in re.findall(r'<tr [^>]*data-matchnum="[^"]+"[^>]*>.*?</tr>',t):
+                  try:
+                      a=attrs(row.split('>')[0])
+                      ft=s=='足球'
+                      key='nspf' if ft else 'sf'
+                      flags=dict(p.split(':') for p in a['data-subactive'].split(',') if ':' in p)
+                      o={z['data-value']:float(z['data-sp']) for z in map(attrs,re.findall('<p [^>]+data-sp="[^"]+"[^>]*>',row)) if z.get('data-type')==key}
+                      vals=[o[x] for x in ('310' if ft else '12')]
+                      out.append((a,vals,flags[key+'dg'],flags[key+'gg']))
+                  except (KeyError,ValueError,TypeError):continue
+              return out
+          def parsebao(t,s):
+              out={}
+              for row in re.findall('<tr [^>]*mk="[^"]+"[^>]*>.*?</tr>',t):
+                  try:
+                      a=attrs(row.split('>')[0])
+                      home,away=names(row)
+                      kickoff=field('比赛开始时间：([0-9: -]+)',row)
+                      pat='spf' if s=='足球' else 'p'
+                      odds=[float(x) for x in re.findall(r'id="'+pat+r'_[0-9]+_[012]"[^>]*>.*?<span>([0-9.]+)</span>',row)]
+                      if s=='篮球':odds.reverse()
+                      m=re.search(r'<strong[^>]*>\s*(\d+) : (\d+)\s*</strong>',row)
+                      score=tuple(map(int,m.groups())) if m else None
+                      out[a['mk']]=(home,away,kickoff,odds,a,score)
+                  except (AttributeError,KeyError,ValueError):continue
+              return out
+          def parseao(t):
+              out={}
+              for row in re.split('(?=<div [^>]*data-ordercn=")',t)[1:]:
+                  try:
+                      a=attrs(row.split('>')[0])
+                      odds=list(map(float,re.findall(r'class="peilv[^"]*"[^>]*> *([0-9.]+) *</div>',row[:4000])[:3]))
+                      nm=re.findall(r'class="zhum[^"]*" title="([^"]+)"',row[:4000])[:2]
+                      out[a['data-ordercn']]=(nm,field('比赛时间:([0-9: -]+)',row)[:16],odds,a.get('data-end'))
+                  except (AttributeError,KeyError,ValueError):continue
+              return out
+          def agree(info,s,B,O,stamp,live=True):
+              a,vals,dg,gg=info
+              no=a['data-matchnum']
+              if not re.fullmatch('周[一二三四五六日][0-9]{3}',no):return
+              date=a['data-processdate']
+              if date!=str(stamp.date()) or no[1]!='一二三四五六日'[stamp.weekday()]:return
+              kickoff=a['data-matchdate']+' '+a['data-matchtime'][:5]
+              start_at=dt.datetime.fromisoformat(kickoff)
+              stop=dt.datetime.fromisoformat(a['data-buyendtime'])
+              if live and (a.get('data-isend')!='0' or a.get('data-isactive')!='1' or start_at<=stamp or stop<=stamp+dt.timedelta(minutes=3)):return
+              if dg not in ('0','1') or gg not in ('0','1'):return
+              teams=[a['data-homesxname'],a['data-awaysxname']]
+              k=date.replace('-','')+'-'+no[-3:]
+              sources=['500']
+              if k in B:
+                  h,v,start2,v2,att,score=B[k]
+                  if [h,v]!=teams or not kickoff.endswith(start2) or vals!=v2:return
+                  if live and (att.get('end')!='false' or score):return
+                  end=att['endtime']
+                  stop=min(stop,dt.datetime.fromisoformat((date[:5] if len(end)==11 else '')+end))
+                  sources.append('彩票宝')
+              if s=='足球' and no in O:
+                  nm,start3,v3,ended=O[no]
+                  if kickoff==start3 and teams==nm:
+                      if vals!=v3 or live and ended!='0':return
+                      sources.append('澳客')
+              if len(sources)<2 or live and stop<=stamp+dt.timedelta(minutes=3):return
+              od=dict(h=vals[0],a=vals[-1],bettingSingle=dg,bettingAllUp=gg)
+              if s=='足球':od['d']=vals[1]
+              return dict(businessDate=date,matchStatus='Selling' if live else 'Archived',sellStatus=int(live),matchDate=kickoff[:10],matchTime=kickoff[11:],sellEndTime=str(stop),matchNumStr=no,matchId=a['data-id'],homeTeamAbbName=teams[0],awayTeamAbbName=teams[1],had=od,mnl=od,source='+'.join(sources))
+          def scores(t,s):
+              out=[]
+              for row in re.findall('<tr[^>]*>.*?</tr>',t):
+                  try:
+                      cols=[clean(x) for x in re.findall('<td[^>]*>(.*?)</td>',row)]
+                      no=cols[0]
+                      if not re.fullmatch('周[一二三四五六日][0-9]{3}',no):continue
+                      mid=field('tid="([0-9]+)"',row)
+                      h,v,x=(cols[3],cols[5],cols[4]) if s=='足球' else (cols[4],cols[3],cols[5])
+                      pts=tuple(map(int,re.match(r'(\d+):(\d+)',x).groups()))
+                      if s=='篮球' and pts[0]==pts[1]:continue
+                      out.append((mid,no,cols[2],h,v,pts))
+                  except (AttributeError,IndexError,ValueError):continue
+              return out
+          def paired_result(s,leg,B,R,bday):
+              k=bday.replace('-','')+'-'+leg['no'][-3:]
+              if k not in B:return
+              h,v,kick,_,att,pts=B[k]
+              if not pts or att.get('end')!='true' or not leg['date'].endswith(kick.split()[0]):return
+              def norm(x):return {'拜仁慕尼黑':'拜仁','贝西克塔斯':'贝西克塔','奥林匹亚科斯':'奥林匹亚'}.get(x,x)
+              if [norm(h),norm(v)]!=[norm(leg['home']),norm(leg['away'])]:return
+              for mid,no,date,home,away,score in R:
+                  if leg.get('id') and mid!=leg['id'] or no!=leg['no'] or not leg['date'].endswith(date.split()[0]):continue
+                  if [norm(home),norm(away)]!=[norm(h),norm(v)] or score!=pts:continue
+                  if s=='篮球':score=score[::-1]
+                  return '主胜' if score[0]>score[1] else '客胜' if score[0]<score[1] else '平'
           tasks=[(s,None) for s in sports] if n<=30 else []
           tasks+=sorted({(x['bet']['sport'],l['date']) for x in book if x['payout'] is None for l in x['bet']['legs']})[:12]
           with cf.ThreadPoolExecutor(4) as ex:feeds=dict(zip(tasks,ex.map(fetch,tasks)))
+          with cf.ThreadPoolExecutor(5) as ex:pages=dict(zip(sites,ex.map(page,sites)))
+          O=parseao(pages['足球澳'])
+          B={s:parsebao(pages[s+'宝'],s) for s in sports}
+          R={s:scores(pages[s+'果'],s) for s in sports}
+          for s in sports:
+              source=parse500(pages[s+'500'],s)
+              backup=[]
+              checked=0
+              for item in source:
+                  try:
+                      if dry and agree(item,s,B[s],O,now(),False):checked+=1
+                      x=agree(item,s,B[s],O,now())
+                      if x:backup.append(x)
+                  except (ValueError,KeyError,TypeError):continue
+              if n<=30 and not feeds.get((s,None)) and backup:feeds[s,None]=backup
+              print('BACKUP',s,len(source),len(B[s]),len(O) if s=='足球' else 0,len(R[s]),checked,len(backup))
+              if dry:
+                  print('Sample flags',s,[(it[0].get('data-isend'),it[0].get('data-processdate'),it[1]) for it in source[:3]],[(k,v[2],v[3],v[4].get('end')) for k,v in list(B[s].items())[:3]])
+                  print('Results',s,[(v[1],v[2],v[3],v[4],v[5]) for v in R[s][:3]])
+                  print('Historical',s,[(k,v[0],v[1],v[5]) for k,v in B[s].items() if v[5]][:4])
           settled=[]
           stats={(s,i):[] for s in sports for i in [1,2]}
           pending=0
@@ -116,13 +246,15 @@ jobs:
               legs=x['bet']['legs']
               if x['payout'] is None:
                   outcomes=[resolve(l,sport,feeds.get((sport,l['date']))) for l in legs]
+                  checks=[paired_result(sport,l,B[sport],R[sport],x['day']) for l in legs]
+                  outcomes=[None if a and b and a!=b else a or b for a,b in zip(outcomes,checks)]
                   if None in outcomes:
                       pending+=1
                       continue
                   amount=Decimal(2)
                   for side,l in zip(outcomes,legs):amount*=Decimal(str(l['sp'])) if side==l['side'] else Decimal(0)
                   x['payout']=float(amount.quantize(Decimal('0.01'),rounding=ROUND_HALF_UP))
-                  settled.append(dict(day=x['day'],idx=x['idx'],payout=x['payout'],outcomes=outcomes))
+                  settled.append(dict(day=x['day'],idx=x['idx'],payout=x['payout'],outcomes=outcomes,secondary=checks))
               stats[sport,len(legs)].append(float(x['payout']))
           picks=[]
           errors=[]
@@ -146,8 +278,8 @@ jobs:
               lines.append(('综合首选 ' if not i else str(i+1)+'. ')+x['no']+' '+x['home']+' vs '+x['away']+' '+x['side']+' SP %.2f'%x['sp'])
           lines+=['二、重点比赛分析']
           for x in picks:
-              lines.append(x['no']+' '+x['sport']+('胜平负' if x['sport']=='足球' else '胜负')+' 开赛'+x['time']+' 停售'+x['stop']+(' 可单关' if x['single'] else ' 仅过关'))
-          lines+=['三、风险与放弃条件','仅按官方SP折算的相对强弱筛查，未核实伤停、轮换。临场变阵或停售时放弃。' if picks else '资料不足不补选，缺失赛果保留未结。','四、模拟方案']
+              lines.append(x['no']+' '+x['source']+' '+x['sport']+('胜平负' if x['sport']=='足球' else '胜负')+' 开赛'+x['time']+' 停售'+x['stop']+(' 可单关' if x['single'] else ' 仅过关'))
+          lines+=['三、风险与放弃条件','仅按SP折算的相对强弱筛查，未核实伤停、轮换。临场变阵或停售时放弃。' if picks else '资料不足不补选，缺失赛果保留未结。','四、模拟方案']
           for b in bets:lines.append(b['sport']+('单关 ' if len(b['legs'])==1 else '2串1 ')+' + '.join(l['no']+l['side'] for l in b['legs'])+' 2元')
           if not bets:lines.append('今日无新增模拟。')
           lines+=['五、30天累计跟踪账本','类别 已结 命中率 投入 返奖 盈亏 收益率']
@@ -156,7 +288,7 @@ jobs:
               cost=k*2
               p=sum(vals)
               lines.append(s+('单' if i==1 else '串')+(' %d %.1f%% %d %.2f %+.2f %+.1f%%'%(k,100*sum(v>0 for v in vals)/k,cost,p,p-cost,100*(p-cost)/cost) if k else ' 0 — 0 0 0 —'))
-          lines+=['本次结算%d注，累计未结%d注，共%d元'%(len(settled),pending+len(bets),2*(pending+len(bets))),'来源 https://www.sporttery.cn/ ｜实际购买0元']
+          lines+=['本次结算%d注，累计未结%d注，共%d元'%(len(settled),pending+len(bets),2*(pending+len(bets))),'源 sporttery.cn｜备用 500.com、cpbao.com、okooo.com、zgzcw.com。备用交叉核对仅供模拟，截时从早。实际购买0元']
           msg='\n'.join(lines)
           assert 0<len(msg.encode())<=2048
           if dry:
@@ -180,29 +312,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 23
     steps:
-      - name: Inspect public result and fixture formats
-        if: github.event_name == 'push'
-        run: |
-          python3 - <<'PY'
-          import concurrent.futures as cf,urllib.request as u,re,json
-          def probe(item):
-              i,url=item
-              try:
-                  with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':url}),timeout=10) as r:
-                      b=r.read(2000000)
-                      try:d=b.decode()
-                      except:d=b.decode('gb18030','replace')
-                  plain=' '.join(re.sub('<[^>]+>',' ',d).split())
-                  print('FEED',i,len(d),r.geturl()[:90],plain[:42],[(p,d.count(p)) for p in ['周二','2026-12-22','福运奖','二等奖','奥林匹亚','贝西克','维塞乌','布拉加','胜负','单关'] if p in d])
-                  z=re.sub(r'\s+',' ',d)
-                  if i<6:
-                      print('ODDS',i,[(re.findall(r'data-matchnum="(.*?)"',a),re.findall(r'<[^>]*data-sp="[^"]+"[^>]*>',a)[:5]) for a in re.findall('<tr [^>]*data-matchnum=.*?</tr>',z)[:2]])
-                  if i in (6,7):print('BAO',i,re.findall('<tr [^>]*mk=.*?</tr>',z)[1][:1100])
-                  if i==8:print('OKE',z[z.find('data-ordercn=')-100:z.find('data-ordercn=')+1720])
-                  if i>8:print('PRIZE',i,plain[plain.find('开奖日期'):plain.find('兑奖期限')][:390])
-              except Exception as e:print('FEED',i,str(e)[:56])
-          with cf.ThreadPoolExecutor(8) as ex:list(ex.map(probe,enumerate(["https://trade.500.com/jczq/","https://trade.500.com/jclq/","https://trade.500.com/jczq/?playid=312&g=2","https://trade.500.com/jclq/?playid=274","https://trade.500.com/jclq/?playid=275","https://trade.500.com/jczq/?playid=269&g=2","https://www.cpbao.com/jclq/scheme%21editNew.action?passMode=PASS&playType=SF","https://www.cpbao.com/jczq/scheme%21editNew.action?passMode=PASS&playType=SPF","https://www.okooo.com/jingcai/","https://www.gxcaipiao.com.cn/notice/detail/ssq/2026100.html","https://www.gxcaipiao.com.cn/notice/detail/ssq/2026147.html"])))
-          PY
       - name: Reconcile Shanghai Welfare Lottery history and prepare frozen tickets
         id: sync
         continue-on-error: true
