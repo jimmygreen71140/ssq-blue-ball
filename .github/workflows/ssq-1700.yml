@@ -180,6 +180,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 23
     steps:
+      - name: Inspect public result and fixture formats
+        if: github.event_name == 'push'
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures as cf,urllib.request as u,re,json
+          def probe(item):
+              i,url=item
+              try:
+                  with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':url}),timeout=10) as r:
+                      b=r.read(2000000)
+                      try:d=b.decode()
+                      except:d=b.decode('gb18030','replace')
+                  plain=' '.join(re.sub('<[^>]+>',' ',d).split())
+                  print('FEED',i,len(d),r.geturl()[:90],plain[:42],[(p,d.count(p)) for p in ['周二','2026-12-22','福运奖','二等奖','奥林匹亚','贝西克','维塞乌','布拉加','胜负','单关'] if p in d])
+                  if i in (0,1,24):print('DRAW',i,plain[max(0,plain.find('一等奖')-175):plain.find('一等奖')+340])
+              except Exception as e:print('FEED',i,str(e)[:56])
+          with cf.ThreadPoolExecutor(8) as ex:list(ex.map(probe,enumerate(["https://www.gxcaipiao.com.cn/notice/detail/ssq/2026146.html","https://m.gzhou.uplottery.com.cn/kjgg.php?term=2026146&type=ssq","https://www.hebfucai.cn/kjgg/ssq/883257747005509.html","https://www.swlc.net.cn/article/4c2134e5-e967-4909-941b-28fdf2997588.html","https://trade.500.com/jczq/","https://trade.500.com/jclq/","https://live.500.com/","https://live.500.com/lq.php","https://www.okooo.com/jingcai/","https://www.okooo.com/jingcailanqiu/","https://www.zgzcw.com/jczq/","https://www.zgzcw.com/jclq/","https://cp.zgzcw.com/lottery/jchtplayvsForJsp.action?lotteryId=47","https://cp.zgzcw.com/lottery/jchtplayvsForJsp.action?lotteryId=46","https://www.sporttery.cn/","https://www.lottery.gov.cn/","https://www.lottery.gov.cn/jc/","https://www.310win.com/jingcaizuqiu/","https://www.310win.com/jingcailanqiu/","https://www.cpbao.com/jclq/scheme%21editNew.action?passMode=PASS&playType=SF","https://www.dongqiudi.com/","https://www.ttyingqiu.com/","https://www.jc258.com/","https://www.500.com/","https://www.gxcaipiao.com.cn/notice/detail/ssq/2026147.html","https://www.zhcw.com/kjxx/ssq/","https://www.500.com/jczq/","https://www.500.com/jclq/"])))
+          PY
       - name: Reconcile Shanghai Welfare Lottery history and prepare frozen tickets
         id: sync
         continue-on-error: true
