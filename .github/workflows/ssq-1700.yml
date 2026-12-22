@@ -35,6 +35,12 @@ jobs:
               with u.urlopen(req,timeout=15) as r: token=json.load(r)['value']
               return post('https://zfwksbzcjlcvcrnuyzdz.supabase.co/functions/v1/ssq-verified-dispatch',{'op':op,'code':code},token)
           def fmt(ns): return ' '.join('%02d'%n for n in sorted(ns))
+          def focus(x):
+              r,b=x['reds'],x['blues']
+              assert len(set(r))==len(r)==8 and len(set(b))==len(b)==4
+              assert set(r)<=set(range(1,34)) and set(b)<=set(range(1,17))
+              def order(ns): return ' '.join('%02d'%n for n in ns)
+              return ['V4重点号码（从左到右按优先级）','红球 '+order(r),'蓝球 '+order(b),'','8红＋4蓝复式（升序）','红球 '+fmt(r),'蓝球 '+fmt(b),'28×4＝112注，每注2元，共224元，超200元预算24元。','仅作模拟，不计入双模型盈亏。历史统计不提高单注中奖概率。']
           def report(x):
               pair=x.get('dual')
               if pair:
@@ -48,6 +54,10 @@ jobs:
                           assert 1<=z['blue']<=16 and z['blue']==x['tickets'][i]['blue']
                           lines.append('%d. %s + %02d'%(i+1,fmt(z['red']),z['blue']))
                   lines+=['','每组模拟10元，分开计分。前两注相同，蓝球同序。','仅作模拟，不下单。开奖后在 ChatGPT 复盘。']
+                  r,b=set(x['reds']),set(x['blues'])
+                  assert r<=set().union(*(z['red'] for z in x['tickets'])) and b<={z['blue'] for z in x['tickets']}
+                  covered=[str(i) for i,z in enumerate(x['tickets'],1) if set(z['red'])<=r and z['blue'] in b]
+                  lines+=['']+focus(x)+['完整覆盖V4单式 '+str(len(covered))+'/5'+('（第'+'、'.join(covered)+'注）' if covered else '')]
                   msg='\n'.join(lines)
                   assert len(msg.encode())<2048
                   return msg
@@ -69,6 +79,21 @@ jobs:
           p=up.urlparse(url)
           assert p.scheme=='https' and p.netloc=='qyapi.weixin.qq.com' and p.path=='/cgi-bin/webhook/send' and up.parse_qs(p.query).get('key')
           if os.environ['GITHUB_EVENT_NAME']!='schedule':
+              if os.environ['GITHUB_EVENT_NAME']=='push' and os.environ['GITHUB_RUN_ATTEMPT']=='1' and dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H')=='2026122209':
+                  import time
+                  for _ in range(12):
+                      try: extra=rpc('focus147')
+                      except Exception:
+                          time.sleep(5)
+                          continue
+                      break
+                  else: raise SystemExit('No verified supplement')
+                  assert extra['issue']=='2026147'
+                  msg='双色球第2026147期｜补充\n'+'\n'.join(focus(extra))+'\n完整覆盖V4单式 0/5'
+                  try: code=post(url,{'msgtype':'text','text':{'content':msg}}).get('errcode')
+                  except Exception: raise SystemExit('Uncertain; do not retry')
+                  print('Supplement WeCom errcode',code)
+                  raise SystemExit(0 if code==0 else 1)
               assert rpc('test')['status']=='test'
               print('Connection test passed without sending')
               raise SystemExit
@@ -87,7 +112,7 @@ jobs:
           print('WeCom errcode',code)
           assert rpc('report',code)['status']=='recorded'
           if code!=0: raise SystemExit(1)
+          PY
       - name: Flag delivery error
         if: failure()
         run: echo "::error::SSQ delivery failed or unconfirmed. Check wecom_day before any retry."
-          PY
