@@ -79,21 +79,6 @@ jobs:
           p=up.urlparse(url)
           assert p.scheme=='https' and p.netloc=='qyapi.weixin.qq.com' and p.path=='/cgi-bin/webhook/send' and up.parse_qs(p.query).get('key')
           if os.environ['GITHUB_EVENT_NAME']!='schedule':
-              if os.environ['GITHUB_EVENT_NAME']=='push' and os.environ['GITHUB_RUN_ATTEMPT']=='1' and dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H')=='2026122209':
-                  import time
-                  for _ in range(12):
-                      try: extra=rpc('focus147')
-                      except Exception:
-                          time.sleep(5)
-                          continue
-                      break
-                  else: raise SystemExit('No verified supplement')
-                  assert extra['issue']=='2026147'
-                  msg='双色球第2026147期｜补充\n'+'\n'.join(focus(extra))+'\n完整覆盖V4单式 0/5'
-                  try: code=post(url,{'msgtype':'text','text':{'content':msg}}).get('errcode')
-                  except Exception: raise SystemExit('Uncertain; do not retry')
-                  print('Supplement WeCom errcode',code)
-                  raise SystemExit(0 if code==0 else 1)
               assert rpc('test')['status']=='test'
               print('Connection test passed without sending')
               raise SystemExit
