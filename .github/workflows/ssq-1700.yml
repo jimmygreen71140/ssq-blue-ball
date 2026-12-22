@@ -6,6 +6,8 @@ on:
   schedule:
     - cron: '45 8 * * 0,2,4'
     - cron: '14 9 * * 0,2,4'
+    - cron: '30 9 * * 0,2,4'
+    - cron: '45 9 * * 0,2,4'
 permissions:
   id-token: write
   contents: read
@@ -36,6 +38,7 @@ jobs:
           def report(x):
               pair=x.get('dual')
               if pair:
+                  assert pair["v51"][:2]==x["tickets"][:2]
                   lines=['双色球第%s期｜模拟跟踪 %d/30'%(x['issue'],pair['seq']),'数据截至第%s期'%x['cutoff']]
                   for label,ts in [('V4',x['tickets']),('V5.1',pair['v51'])]:
                       assert len(ts)==5 and len(set(z['blue'] for z in ts))==5
@@ -65,20 +68,30 @@ jobs:
           url=os.environ['WECOM_WEBHOOK']
           p=up.urlparse(url)
           assert p.scheme=='https' and p.netloc=='qyapi.weixin.qq.com' and p.path=='/cgi-bin/webhook/send' and up.parse_qs(p.query).get('key')
-          if os.environ['GITHUB_EVENT_NAME']!='schedule':
+          recovery=os.environ['GITHUB_EVENT_NAME']=='push' and dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H')=='2026122209'
+          if recovery:
+              time.sleep(55)
+          elif os.environ['GITHUB_EVENT_NAME']!='schedule':
               assert rpc('test')['status']=='test'
               print('Connection test passed without sending')
               raise SystemExit
           now=dt.datetime.now(dt.timezone.utc)
           delay=(now.replace(hour=9,minute=0,second=0,microsecond=0)-now).total_seconds()
           if 0<delay<=1200: time.sleep(delay+1)
+          if now.hour>=10:
+              print('Outside delivery window; no send')
+              raise SystemExit
           x=rpc('claim')
           print(x['status'])
           if x['status']!='send': raise SystemExit(0 if x['status']=='already_claimed' else 1)
+          if recovery: assert x['issue']=='2026147' and x['cutoff']=='2026146' and x['dual']['seq']==1
           msg=report(x)
           try: code=post(url,{'msgtype':'text','text':{'content':msg}}).get('errcode')
           except Exception: raise SystemExit('Delivery uncertain; check group before retry')
           print('WeCom errcode',code)
           assert rpc('report',code)['status']=='recorded'
           if code!=0: raise SystemExit(1)
+      - name: Flag delivery error
+        if: failure()
+        run: echo "::error::SSQ delivery failed or unconfirmed. Check wecom_day before any retry."
           PY
