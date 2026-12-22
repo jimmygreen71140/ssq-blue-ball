@@ -19,19 +19,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 23
     steps:
-      - name: Check public data feeds without delivery
+      - name: Inspect public draw fields
         if: github.event_name == 'push'
         run: |
           python3 - <<'PY'
-          import concurrent.futures as cf,urllib.request as u
-          def probe(it):
-              i,url=it
+          import concurrent.futures as cf,urllib.request as u,re
+          def probe(url):
               try:
-                  req=u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':'https://www.sporttery.cn/' if 'sporttery' in url else url})
-                  with u.urlopen(req,timeout=14) as r: d=r.read(2000000).decode('utf8','replace')
-                  print(i,len(d),'2026146' in d,'matchInfoList' in d,repr(d[:60]))
-              except Exception as e: print(i,str(e)[:65])
-          with cf.ThreadPoolExecutor(5) as ex: list(ex.map(probe,enumerate(["https://www.cwl.gov.cn/cwl_admin/front/cwlkj/search/kjxx/findDrawNotice?name=ssq&issueCount=10","https://www.swlc.net.cn/lottery/ssq.html?limit=50&view=previous","https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1.qry?channel=c&poolCode=hhad,had","https://webapi.sporttery.cn/gateway/jc/basketball/getMatchCalculatorV1.qry?channel=c&poolCode=hhd,hd","https://www.gdfc.org.cn","https://www.zjflcp.com","https://www.bwlc.net/bulletin/prevssq.html","https://www.happylottery.com.cn","https://www.sdfc.com.cn","https://www.swlc.net.cn/lottery/ssq.html","https://www.zhcw.com/kjxx/ssq/","https://www.swlc.net.cn/lottery/ssq.html?limit=30&view=previous"])))
+                  with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':url}),timeout=18) as r:d=r.read().decode('gb18030' if 'zjflcp' in url else 'utf8','replace')
+                  pos=d.find('2026146')
+                  print('PAGE',url,len(d),d[pos-100:pos+760] if pos>=0 else '',re.findall('.{0,35}(?:2026147|2026-12-22|2026年12月22|下期|下一期|福运奖).{0,72}',d)[:5],re.findall('href="([^"]*(?:ssq|2026146)[^"]*)"',d)[:6])
+              except Exception as e: print(url,str(e)[:60])
+          with cf.ThreadPoolExecutor(6) as ex:list(ex.map(probe,['https://www.swlc.net.cn/lottery/ssq.html?limit=50&view=previous','https://www.zjflcp.com/','https://www.swlc.net.cn/','https://www.swlc.net.cn/lottery/ssq.html?view=detail&issue=2026146','https://www.sporttery.cn/jc/jsq/zqspf/','https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1.qry?channel=c&poolCode=had,hhad,ttg,hafu,crs']))
           PY
       - name: Verify and deliver only on schedule
         env:
