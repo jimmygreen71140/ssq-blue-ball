@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths: ['.github/workflows/ssq-1700.yml']
   schedule:
+    - cron: '20 15 * * 0,2,4'
     - cron: '55 8 * * 1,3,5,6'
     - cron: '14 9 * * 1,3,5,6'
     - cron: '0 7 * * 0,2,4'
@@ -168,7 +169,7 @@ jobs:
               kickoff=a['data-matchdate']+' '+a['data-matchtime'][:5]
               start_at=dt.datetime.fromisoformat(kickoff)
               stop=dt.datetime.fromisoformat(a['data-buyendtime'])
-              if live and (a.get('data-isend')!='0' or a.get('data-isactive')!='1' or start_at<=stamp or stop<=stamp+dt.timedelta(minutes=3)):return
+              if live and (stop>start_at or a.get('data-isend')!='0' or a.get('data-isactive')!='1' or start_at<=stamp or stop<=stamp+dt.timedelta(minutes=3)):return
               if dg not in ('0','1') or gg not in ('0','1'):return
               teams=[a['data-homesxname'],a['data-awaysxname']]
               k=date.replace('-','')+'-'+no[-3:]
@@ -208,7 +209,7 @@ jobs:
               if k not in B:return
               h,v,kick,_,att,pts=B[k]
               if not pts or att.get('end')!='true' or not leg['date'].endswith(kick.split()[0]):return
-              def norm(x):return {'拜仁慕尼黑':'拜仁','贝西克塔斯':'贝西克塔','奥林匹亚科斯':'奥林匹亚'}.get(x,x)
+              def norm(x):return {'塔斯马尼亚跳伞蚁':'塔斯马尼','塔斯马尼亚跳蚁':'塔斯马尼','拜仁慕尼黑':'拜仁','贝西克塔斯':'贝西克塔','奥林匹亚科斯':'奥林匹亚'}.get(x,x)
               if [norm(h),norm(v)]!=[norm(leg['home']),norm(leg['away'])]:return
               for mid,no,date,home,away,score in R:
                   if leg.get('id') and mid!=leg['id'] or no!=leg['no'] or not leg['date'].endswith(date.split()[0]):continue
@@ -232,12 +233,36 @@ jobs:
                       x=agree(item,s,B[s],O,now())
                       if x:backup.append(x)
                   except (ValueError,KeyError,TypeError):continue
-              if n<=30 and not feeds.get((s,None)) and backup:feeds[s,None]=backup
+              if n<=30 and backup:
+                  valid=feeds.get((s,None)) or []
+                  # Use alternative data when the official API omitted mandatory fields.
+                  for item in backup:
+                      subset=[v for v in valid if str(v.get('matchId'))==str(item['matchId']) or v.get('matchNumStr')==item['matchNumStr']]
+                      if not subset:
+                          if not feeds.get((s,None)):valid.append(item)
+                          continue
+                      if len(subset)!=1:continue
+                      m=subset[0]
+                      if m.get('matchStatus')!='Selling' or str(m.get('sellStatus'))!='1' or str(m.get('matchId'))!=str(item['matchId']):continue
+                      key='had' if s=='足球' else 'mnl'
+                      try:
+                          if any(float(m[key][k])!=float(item[key][k]) for k in ('had' if s=='足球' else 'ha')):continue
+                          if not any(m.get(p) for p in ['sellEndTime','sellEndDateTime']):
+                              m['sellEndTime']=item['sellEndTime']
+                              m['source']='竞彩网+'+item['source']
+                      except (ValueError,TypeError,KeyError):continue
+                  feeds[s,None]=valid
               print('BACKUP',s,len(source),len(B[s]),len(O) if s=='足球' else 0,len(R[s]),checked,len(backup))
               if dry:
-                  print('Sample flags',s,[(it[0].get('data-isend'),it[0].get('data-processdate'),it[1]) for it in source[:3]],[(k,v[2],v[3],v[4].get('end')) for k,v in list(B[s].items())[:3]])
-                  print('Results',s,[(v[1],v[2],v[3],v[4],v[5]) for v in R[s][:3]])
-                  print('Historical',s,[(k,v[0],v[1],v[5]) for k,v in B[s].items() if v[5]][:4])
+                  count=0
+                  for key,(home,away,kick,_,att,pts) in B[s].items():
+                      if not pts:continue
+                      bdate=dt.datetime.strptime(key[:8],'%Y%m%d').date()
+                      stamp=kick.split()[0]
+                      if len(stamp)==5:stamp=str(bdate.year)+'-'+stamp
+                      leg=dict(date=stamp,no='周'+'一二三四五六日'[bdate.weekday()]+key[-3:],home=home,away=away)
+                      if paired_result(s,leg,B[s],R[s],str(bdate)):count+=1
+                  print('Matched archived scores',s,count)
           settled=[]
           stats={(s,i):[] for s in sports for i in [1,2]}
           pending=0
@@ -420,6 +445,64 @@ jobs:
           print('WeCom errcode',code)
           assert rpc('report',code)['status']=='recorded'
           if code!=0: raise SystemExit(1)
+          PY
+      - name: Verify prize tables and refresh three simulation ledgers
+        if: always() && (github.event_name == 'push' || github.event.schedule == '30 14 * * 0,2,4' || github.event.schedule == '20 15 * * 0,2,4' || github.event.schedule == '35 23 * * 0,2,4' || github.event.schedule == '0 7 * * 0,2,4')
+        run: |
+          python3 - <<'PY'
+          import re,html,os,urllib.request as u,json,datetime as dt
+          def rpc(rows):
+              q=u.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=ssq-wecom-1700',headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+              with u.urlopen(q,timeout=12) as r:token=json.load(r)['value']
+              q=u.Request('https://zfwksbzcjlcvcrnuyzdz.supabase.co/functions/v1/draw-fixture-sync',json.dumps({'op':'prizes','data':rows}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+token})
+              with u.urlopen(q,timeout=30) as r:return json.load(r)
+          def parse(d,q):
+              plain=' '.join(html.unescape(re.sub('<[^>]+>',' ',d)).split())
+              assert re.search('双色球.{0,12}第 *'+q+' *期开奖公告',plain)
+              day=re.search(r'开奖日期[：:] *(\d{4}-\d\d-\d\d)',plain)[1]
+              nums=list(map(int,re.search(r'((?:\b\d{1,2} ){6}\d{1,2}) 奖级 ',plain)[1].split()))
+              red=sorted(nums[:6])
+              assert len(set(red))==6 and 1<=min(red)<=max(red)<=33 and 1<=nums[6]<=16
+              part=plain.split('单注中奖奖金',1)[1].split('兑奖期限')[0]
+              rows=re.findall(r'([一二三四五六]等奖|福运奖|[一二三四五六]等奖翻番奖) +([0-9,]+) +([0-9,.]+|[-—]+)(?= |$)',part)
+              assert len(rows)==len(set(x[0] for x in rows)) and len(rows)>=6
+              def yuan(x):
+                  if x[0] in '-—':return None
+                  assert re.fullmatch(r'[0-9,]+(?:\.0+)?',x)
+                  return int(x.replace(',','').split('.')[0]) or None
+              prizes={k:(int(n.replace(',','')),yuan(p)) for k,n,p in rows}
+              for key in ('一等奖','二等奖'):
+                  assert prizes[key][1] or prizes[key][0]==0
+              fixed=[prizes[k+'等奖'][1] for k in '三四五六']
+              assert fixed==[3000,200,10,5]
+              assert ('福运奖' not in part or prizes['福运奖'][1]==5)
+              rest=part.split('六等奖 ',1)[1]
+              extras=rest.split(' ',2)[2].strip() if len(rest.split(' ',2))==3 else ''
+              return dict(issue=q,day=day,red=red,blue=nums[6],n1=prizes['一等奖'][0],first=prizes['一等奖'][1],n2=prizes['二等奖'][0],second=prizes['二等奖'][1],fu='福运奖' in prizes,fixed=fixed,extras=extras[:300],double6=prizes.get('六等奖翻番奖',(0,None))[1])
+          def read(q):
+              assert re.fullmatch('[0-9]{7}',q)
+              url='https://www.gxcaipiao.com.cn/notice/detail/ssq/'+q+'.html'
+              with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':url}),timeout=12) as r:
+                  assert r.geturl()==url
+                  return parse(r.read().decode(),q)
+          dry=os.environ['GITHUB_EVENT_NAME']=='push'
+          state=rpc([])
+          assert state['dry']==dry
+          if dry:
+              a=read('2026146')
+              assert a['first']==10000000 and a['second']==280519 and not a['fu'] and a['double6']==5
+              assert rpc([a])['checked']==1
+              print('Official prize dry run passed')
+          else:
+              for q in state['pending'][:5]:
+                  try:
+                      result=rpc([read(q)])
+                      assert result['checked']==1
+                      print('Reconciled',q)
+                  except Exception as e:print('Pending verification',q,type(e).__name__)
+              left=rpc([])['pending']
+              print('Pending official prize tables',len(left))
+              if left:raise SystemExit(1)
           PY
       - name: Flag history errors
         if: steps.sync.outcome == 'failure'
