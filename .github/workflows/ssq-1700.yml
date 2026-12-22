@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths: ['.github/workflows/ssq-1700.yml']
   schedule:
+    - cron: '55 8 * * 1,3,5,6'
+    - cron: '14 9 * * 1,3,5,6'
     - cron: '0 7 * * 0,2,4'
     - cron: '30 14 * * 0,2,4'
     - cron: '35 23 * * 0,2,4'
@@ -18,7 +20,163 @@ concurrency:
   group: ssq-verified-1700
   cancel-in-progress: false
 jobs:
+  sports:
+    if: github.event_name == 'push' || contains(fromJSON('["55 8 * * 1,3,5,6","14 9 * * 1,3,5,6","45 8 * * 0,2,4","14 9 * * 0,2,4","30 9 * * 0,2,4","45 9 * * 0,2,4"]'), github.event.schedule)
+    runs-on: ubuntu-latest
+    timeout-minutes: 23
+    steps:
+      - name: Sports simulation with date lock
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+        run: |
+          python3 - <<'PY'
+          import json,os,time,datetime as dt,urllib.request as u,urllib.parse as up,concurrent.futures as cf,math,re
+          from decimal import Decimal,ROUND_HALF_UP
+          def now():return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).replace(tzinfo=None)
+          def post(url,payload,token=None):
+              headers={'Content-Type':'application/json'}
+              if token:headers['Authorization']='Bearer '+token
+              req=u.Request(url,json.dumps(payload,ensure_ascii=False).encode(),headers)
+              with u.urlopen(req,timeout=18) as r:return json.load(r)
+          def rpc(op,data=None):
+              q=u.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=ssq-wecom-1700',headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+              with u.urlopen(q,timeout=12) as r:token=json.load(r)['value']
+              return post('https://zfwksbzcjlcvcrnuyzdz.supabase.co/functions/v1/draw-fixture-sync',dict(op=op,data=data),token)
+          dry=os.environ['GITHUB_EVENT_NAME']!='schedule'
+          start=dt.date(2026,12,22)
+          day=now().date()
+          n=(day-start).days+1
+          if not dry:
+              if not 2<=n<=31:raise SystemExit
+              wait=(dt.datetime.combine(day,dt.time(17))-now()).total_seconds()
+              if wait>1200 or wait<=-3500:raise SystemExit
+              if wait>0:time.sleep(wait+1)
+          ledger=rpc('read')
+          assert ledger['status']=='ok'
+          if ledger['locked'] and not dry:raise SystemExit
+          book=ledger['book']
+          sports={'足球':'football','篮球':'basketball'}
+          def fetch(arg):
+              sport,date=arg
+              path='https://webapi.sporttery.cn/gateway/uniform/'+sports[sport]+'/'
+              if date:
+                  path+='getUniformMatchResultV'+('1' if sport=='足球' else '2')+'.qry?channel=c&pageNo=1&pageSize=100&matchBeginDate='+date+'&matchEndDate='+date
+              else:path+='getMatchCalculatorV1.qry?channel=c'
+              try:
+                  with u.urlopen(u.Request(path,headers={'Referer':'https://www.sporttery.cn/','User-Agent':'Mozilla/5.0'}),timeout=10) as r:
+                      assert r.geturl()==path
+                      j=json.load(r)
+                  assert str(j['errorCode'])=='0'
+                  v=j['value']
+                  rows=v['matchResult'] if date else [m for group in v['matchInfoList'] for m in group['subMatchList']]
+                  assert type(rows)==list
+                  return rows
+              except Exception as e:
+                  print(sports[sport], 'result' if date else 'sales','unverified',getattr(e,'code',type(e).__name__))
+                  return None
+          def resolve(leg,sport,rows):
+              for m in rows or []:
+                  if m.get('matchDate')!=leg['date'] or m.get('matchNumStr')!=leg['no']:continue
+                  if leg.get('id'):
+                      if str(m.get('matchId'))!=leg['id']:continue
+                  elif not all(leg[k] in str(m.get(k+'Team','')) or leg[k] in str(m.get('all'+k.title()+'Team','')) for k in ('home','away')):continue
+                  if sport=='篮球' and str(m.get('status'))=='2':
+                      side=(m.get('mnl') or {}).get('combinationDesc')
+                      if side in ['主胜','客胜']:return side
+                  if sport=='足球' and str(m.get('matchResultStatus'))=='2' and re.fullmatch('[0-9]+:[0-9]+',str(m.get('sectionsNo999'))):
+                      h,a=map(int,m['sectionsNo999'].split(':'))
+                      return '主胜' if h>a else '客胜' if h<a else '平'
+          def candidate(m,sport):
+              if m['businessDate']!=str(day) or m['matchStatus']!='Selling' or str(m['sellStatus'])!='1':return
+              kickoff=dt.datetime.fromisoformat(m['matchDate']+'T'+m['matchTime'])
+              key='had' if sport=='足球' else 'mnl'
+              odds=m[key]
+              pool=next((p for p in m.get('poolList',[]) if str(p.get('poolCode')).lower()==key),odds)
+              stop=pool.get('sellEndTime') or m.get('sellEndTime') or m.get('sellEndDateTime')
+              if not stop or len(stop)<16:return
+              end=dt.datetime.fromisoformat(stop)
+              if end>kickoff or end<=now()+dt.timedelta(minutes=3):return
+              single=str(pool.get('single',odds.get('bettingSingle','')))
+              combo=str(pool.get('allUp',odds.get('bettingAllUp','')))
+              if single not in ('0','1') or '1' not in (single,combo):return
+              values=[float(odds[x]) for x in ('h','a','d')[:3 if sport=='足球' else 2]]
+              if not all(1<x<100 for x in values):return
+              sp=min(values)
+              score=(1/sp)/sum(1/x for x in values)
+              if score<0.60:return
+              return dict(sport=sport,id=str(int(m['matchId'])),no=m['matchNumStr'],date=m['matchDate'],time=kickoff.strftime('%m-%d %H:%M'),stop=end.strftime('%m-%d %H:%M'),home=m['homeTeamAbbName'],away=m['awayTeamAbbName'],side=['主胜','客胜','平'][values.index(sp)],sp=sp,score=score,single=single=='1',combo=combo=='1')
+          tasks=[(s,None) for s in sports] if n<=30 else []
+          tasks+=sorted({(x['bet']['sport'],l['date']) for x in book if x['payout'] is None for l in x['bet']['legs']})[:12]
+          with cf.ThreadPoolExecutor(4) as ex:feeds=dict(zip(tasks,ex.map(fetch,tasks)))
+          settled=[]
+          stats={(s,i):[] for s in sports for i in [1,2]}
+          pending=0
+          for x in book:
+              sport=x['bet']['sport']
+              legs=x['bet']['legs']
+              if x['payout'] is None:
+                  outcomes=[resolve(l,sport,feeds.get((sport,l['date']))) for l in legs]
+                  if None in outcomes:
+                      pending+=1
+                      continue
+                  amount=Decimal(2)
+                  for side,l in zip(outcomes,legs):amount*=Decimal(str(l['sp'])) if side==l['side'] else Decimal(0)
+                  x['payout']=float(amount.quantize(Decimal('0.01'),rounding=ROUND_HALF_UP))
+                  settled.append(dict(day=x['day'],idx=x['idx'],payout=x['payout'],outcomes=outcomes))
+              stats[sport,len(legs)].append(float(x['payout']))
+          picks=[]
+          errors=[]
+          for s in sports:
+              if n>30:break
+              if feeds[s,None] is None:errors.append(s+'在售数据未核实')
+              for m in feeds[s,None] or []:
+                  try:c=candidate(m,s)
+                  except (KeyError,ValueError,TypeError,IndexError):continue
+                  if c and not any(y['id']==c['id'] and y['sport']==s for y in picks):picks.append(c)
+          picks=sorted(picks,key=lambda x:-x['score'])[:3]
+          bets=[dict(sport=x['sport'],legs=[x]) for x in picks if x['single']]
+          for s in sports:
+              pair=[x for x in picks if x['sport']==s and x['combo']][:2]
+              if len(pair)==2:bets.append(dict(sport=s,legs=pair))
+          title='阿牛竞彩分析｜'+('第%d天／30天'%n if n<=30 else '30天结算与总结')
+          lines=[title,day.isoformat()+' 北京时间'+now().strftime('%H:%M')+'｜仅模拟', '一、今日精选']
+          if errors:lines.append('，'.join(errors))
+          if not picks:lines.append('综合首选：无。'+('今天只结算。' if n==31 else '未取得符合条件且可核验的场次，跳过。'))
+          for i,x in enumerate(picks):
+              lines.append(('综合首选 ' if not i else str(i+1)+'. ')+x['no']+' '+x['home']+' vs '+x['away']+' '+x['side']+' SP %.2f'%x['sp'])
+          lines+=['二、重点比赛分析']
+          for x in picks:
+              lines.append(x['no']+' '+x['sport']+('胜平负' if x['sport']=='足球' else '胜负')+' 开赛'+x['time']+' 停售'+x['stop']+(' 可单关' if x['single'] else ' 仅过关'))
+          lines+=['三、风险与放弃条件','仅按官方SP折算的相对强弱筛查，未核实伤停、轮换。临场变阵或停售时放弃。' if picks else '资料不足不补选，缺失赛果保留未结。','四、模拟方案']
+          for b in bets:lines.append(b['sport']+('单关 ' if len(b['legs'])==1 else '2串1 ')+' + '.join(l['no']+l['side'] for l in b['legs'])+' 2元')
+          if not bets:lines.append('今日无新增模拟。')
+          lines+=['五、30天累计跟踪账本','类别 已结 命中率 投入 返奖 盈亏 收益率']
+          for (s,i),vals in stats.items():
+              k=len(vals)
+              cost=k*2
+              p=sum(vals)
+              lines.append(s+('单' if i==1 else '串')+(' %d %.1f%% %d %.2f %+.2f %+.1f%%'%(k,100*sum(v>0 for v in vals)/k,cost,p,p-cost,100*(p-cost)/cost) if k else ' 0 — 0 0 0 —'))
+          lines+=['本次结算%d注，累计未结%d注，共%d元'%(len(settled),pending+len(bets),2*(pending+len(bets))),'来源 https://www.sporttery.cn/ ｜实际购买0元']
+          msg='\n'.join(lines)
+          assert 0<len(msg.encode())<=2048
+          if dry:
+              assert resolve(dict(date='2026-12-23',no='T',id='1'),'足球',[dict(matchDate='2026-12-23',matchNumStr='T',matchId=1,matchResultStatus='2',sectionsNo999='1:0')])=='主胜'
+              assert resolve(dict(date='2026-12-23',no='T',id='1'),'篮球',[dict(matchDate='2026-12-23',matchNumStr='T',matchId=1,status=2,mnl={'combinationDesc':'客胜'})])=='客胜'
+              print('Sports dry run passed; delivery disabled. Unavailable feeds:',len(errors))
+              raise SystemExit
+          url=os.environ['WECOM_WEBHOOK']
+          p=up.urlparse(url)
+          assert p.scheme=='https' and p.netloc=='qyapi.weixin.qq.com' and p.path=='/cgi-bin/webhook/send' and up.parse_qs(p.query).get('key')
+          status=rpc('lock',dict(day=str(day),report=msg,picks=picks,bets=bets,settled=settled))['status']
+          if status=='duplicate':raise SystemExit
+          assert status=='send'
+          try:code=post(url,dict(msgtype='text',text=dict(content=msg))).get('errcode')
+          except Exception:raise SystemExit('Unconfirmed delivery; do not resend')
+          assert rpc('ack',dict(code=code))['status']=='recorded' and code==0
+          print('Sports delivery acknowledged')
+          PY
   deliver:
+    if: github.event_name == 'push' || !endsWith(github.event.schedule, '1,3,5,6')
     runs-on: ubuntu-latest
     timeout-minutes: 23
     steps:
